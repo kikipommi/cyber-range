@@ -1,0 +1,5 @@
+nombre,puesto,correo,usuario,nota
+Ana Rivera,Administradora TI,a.rivera@nexora.intra,admin,"reutiliza la misma clave en todo"
+Luis Mendez,Recepcion,recepcion@nexora.intra,recepcion,"clave = su puesto"
+Jorge Ramirez,gerente,j.ramirez@nexora.intra,j.ramirez,""
+Backup Service,Cuenta de servicio,backup@nexora.intra,backup,"clave por defecto"

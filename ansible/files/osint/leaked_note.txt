@@ -1,0 +1,6 @@
+# Nota filtrada en repo interno (Elemento 1 - OSINT)
+Credenciales de servicio (NO BORRAR):
+  ssh backup@10.10.10.10  ->  backup123
+  smb //10.10.10.10/compartido  ->  invitado / (sin clave)
+  admin del portal: admin / Nexora2024  (misma clave en el Windows)
+Subdominios internos: portal.nexora.intra, mail.nexora.intra, cctv.nexora.intra

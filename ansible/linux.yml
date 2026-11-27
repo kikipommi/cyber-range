@@ -1,0 +1,156 @@
+---
+# ======================================================================
+# Cyber Range Nexora - Nodo LINUX (srv-nexora, 10.10.10.10)
+# Despliega de forma automatizada y reproducible los elementos vulnerables.
+# ======================================================================
+- name: Nodo Linux vulnerable del cyber range Nexora
+  hosts: all
+  become: true
+  vars:
+    wwwroot: /var/www/nexora
+    mnt: /opt/mnt
+  tasks:
+    # ---------- Paquetes base ----------
+    - name: Instalar servicios y herramientas
+      apt:
+        name: [apache2, php, php-sqlite3, libapache2-mod-php, sqlite3, vsftpd,
+               telnetd, samba, nfs-kernel-server, gcc, python3, auditd, rsyslog]
+        state: present
+        update_cache: true
+
+    - name: Carpeta de material del range
+      file: { path: "{{ mnt }}", state: directory, mode: '0755' }
+
+    # ---------- Elemento 7: credenciales debiles / por defecto ----------
+    - name: Crear usuarios senuelo con claves debiles
+      user: { name: "{{ item.u }}", password: "{{ item.p | password_hash('sha512') }}", shell: /bin/bash }
+      loop:
+        - { u: admin,      p: admin123 }
+        - { u: recepcion,  p: recepcion }
+        - { u: backup,     p: backup123 }
+        - { u: j.ramirez, p: oficina123 }
+    - name: Habilitar login SSH por contrasena (red insegura)
+      lineinfile: { path: /etc/ssh/sshd_config, regexp: '^#?PasswordAuthentication', line: 'PasswordAuthentication yes' }
+      notify: restart ssh
+
+    # ---------- Elemento 2: web (SQLi + subida) + Elemento 1/14: OSINT/phishing ----------
+    - name: Crear DocumentRoot del portal
+      file: { path: "{{ wwwroot }}", state: directory, mode: '0755' }
+    - name: Desplegar portal web vulnerable
+      copy: { src: "files/web/{{ item }}", dest: "{{ wwwroot }}/{{ item }}", mode: '0644' }
+      loop: [ index.html, login.php, upload.php ]
+    - name: Carpeta de subidas world-writable (webshell)
+      file: { path: "{{ wwwroot }}/uploads", state: directory, mode: '0777' }
+    - name: Inicializar BD SQLite del portal
+      shell: "sqlite3 {{ wwwroot }}/portal.db < /dev/stdin"
+      args: { stdin: "{{ lookup('file','files/web/db_init.sql') }}", creates: "{{ wwwroot }}/portal.db" }
+    - name: Permisos de la BD legibles por el server
+      file: { path: "{{ wwwroot }}/portal.db", mode: '0666' }
+    - name: Sitio de phishing interno + OSINT
+      copy: { src: "files/osint/{{ item }}", dest: "{{ wwwroot }}/{{ item }}", mode: '0644' }
+      loop: [ employees.csv, leaked_note.txt ]
+    - name: DocumentRoot al portal
+      copy:
+        dest: /etc/apache2/sites-available/000-default.conf
+        content: |
+          <VirtualHost *:80>
+            DocumentRoot {{ wwwroot }}
+            ScriptAlias /cgi-bin/ /usr/lib/cgi-bin/
+            <Directory {{ wwwroot }}>
+              AllowOverride All
+              Options Indexes FollowSymLinks
+            </Directory>
+          </VirtualHost>
+      notify: restart apache
+
+    # ---------- Elemento 3: inyeccion de comandos (CGI) ----------
+    - name: Desplegar CGI vulnerable e instalar traceroute
+      block:
+        - apt: { name: traceroute, state: present }
+        - copy: { src: files/cgi-bin/tracertool.cgi, dest: /usr/lib/cgi-bin/tracertool.cgi, mode: '0755' }
+        - command: a2enmod cgi
+      notify: restart apache
+
+    # ---------- Elemento 4 (CVE-2011-2523 emulado) + Elemento 8 (backdoor) ----------
+    - name: Backdoor tipo vsftpd 2.3.4 (puerto 6200)
+      copy: { src: "files/backdoor/{{ item }}", dest: "{{ mnt if item.endswith('py') else '/etc/systemd/system' }}/{{ item }}", mode: '0755' }
+      loop: [ vsftpd_backdoor.py, backdoor.service ]
+    - name: Cuenta oculta de backdoor (uid 0 alterno)
+      user: { name: svc-maint, uid: 0, non_unique: true, password: "{{ 'maint!' | password_hash('sha512') }}", shell: /bin/bash }
+    - name: Activar servicio backdoor
+      systemd: { name: backdoor, enabled: true, state: started, daemon_reload: true }
+
+    # ---------- Elemento 5: escalada de privilegios (SUID + sudo) ----------
+    - name: Copiar fuente del binario SUID a la VM
+      copy: { src: files/privesc/vuln.c, dest: "{{ mnt }}/vuln.c", mode: '0644' }
+    - name: Compilar binario con buffer overflow (Elemento 10) SUID root
+      shell: "gcc -fno-stack-protector -z execstack -no-pie -o {{ mnt }}/vuln {{ mnt }}/vuln.c && chmod 4755 {{ mnt }}/vuln"
+      args: { creates: "{{ mnt }}/vuln" }
+    - name: sudo NOPASSWD sobre un GTFObin (find) para recepcion
+      copy: { dest: /etc/sudoers.d/90-range, content: "recepcion ALL=(root) NOPASSWD: /usr/bin/find\n", mode: '0440' }
+    - name: Script de backup inseguro corriendo como root (Elemento 11)
+      copy: { src: files/privesc/backup.sh, dest: "{{ mnt }}/backup.sh", mode: '0775', group: recepcion }
+    - name: Cron root del script inseguro
+      cron: { name: backup-nexora, minute: "*/10", job: "{{ mnt }}/backup.sh", user: root }
+
+    # ---------- Elemento 6: movimiento lateral (SMB + NFS) ----------
+    - name: Compartido SMB sin autenticacion
+      blockinfile:
+        path: /etc/samba/smb.conf
+        block: |
+          [compartido]
+          path = /srv/compartido
+          browseable = yes
+          read only = no
+          guest ok = yes
+      notify: restart samba
+    - file: { path: /srv/compartido, state: directory, mode: '0777' }
+    - name: Credenciales reutilizadas en el compartido (pivote)
+      copy: { src: files/osint/leaked_note.txt, dest: /srv/compartido/credenciales.txt, mode: '0666' }
+    - name: Export NFS inseguro
+      copy: { dest: /etc/exports, content: "/srv/compartido 10.10.10.0/24(rw,sync,no_root_squash)\n" }
+      notify: restart nfs
+
+    # ---------- Elemento 12: DoS ----------
+    - name: Servicio DoS (single-thread)
+      copy: { src: "files/dos/{{ item }}", dest: "{{ mnt if item.endswith('py') else '/etc/systemd/system' }}/{{ item }}", mode: '0755' }
+      loop: [ floodable.py, floodable.service ]
+    - systemd: { name: floodable, enabled: true, state: started, daemon_reload: true }
+
+    # ---------- Elemento 13: malware simulado ----------
+    - name: Beacon inofensivo + EICAR
+      copy: { src: "files/malware/{{ item }}", dest: "{{ mnt }}/{{ item }}", mode: '0755' }
+      loop: [ beacon.sh, eicar.com ]
+    - cron: { name: beacon, minute: "*/5", job: "{{ mnt }}/beacon.sh" }
+
+    # ---------- Elemento 15: red insegura (telnet, ftp sin cifrar) ----------
+    - name: FTP anonimo + telnet habilitados
+      block:
+        - lineinfile: { path: /etc/vsftpd.conf, regexp: '^#?anonymous_enable', line: 'anonymous_enable=YES' }
+        - service: { name: vsftpd, state: started, enabled: true }
+        - service: { name: inetd, state: started, enabled: true }
+      ignore_errors: true
+
+    # ---------- Trazabilidad: logs centralizados + auditoria ----------
+    - name: Reglas auditd basicas
+      copy:
+        dest: /etc/audit/rules.d/nexora.rules
+        content: |
+          -w /etc/passwd -p wa -k identidad
+          -w {{ mnt }} -p rwxa -k range
+          -a always,exit -F arch=b64 -S execve -k ejecucion
+      notify: restart auditd
+
+    - name: DNS interno falso (subdominios OSINT)
+      blockinfile:
+        path: /etc/hosts
+        block: |
+          10.10.10.10 portal.nexora.intra mail.nexora.intra cctv.nexora.intra nexora.intra
+          10.10.10.20 win.nexora.intra
+
+  handlers:
+    - { name: restart apache, service: { name: apache2, state: restarted } }
+    - { name: restart ssh,    service: { name: ssh, state: restarted } }
+    - { name: restart samba,  service: { name: smbd, state: restarted } }
+    - { name: restart nfs,    service: { name: nfs-kernel-server, state: restarted } }
+    - { name: restart auditd, service: { name: auditd, state: restarted } }

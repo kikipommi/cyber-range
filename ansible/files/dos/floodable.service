@@ -1,0 +1,7 @@
+[Unit]
+Description=Nexora status service (single-thread)
+[Service]
+ExecStart=/usr/bin/python3 /opt/mnt/floodable.py
+Restart=always
+[Install]
+WantedBy=multi-user.target
