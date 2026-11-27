@@ -12,7 +12,7 @@ Vagrant.configure("2") do |config|
     linux.vm.hostname = "srv-nexora"
     linux.vm.network "private_network", ip: "10.10.10.10"
     # Puente al AP (clase). Comentado para prueba local host-only. Reactivar el dia de la clase.
-    linux.vm.network "public_network", bridge: "wlp1s0"
+    linux.vm.network "public_network"
     linux.vm.provider "virtualbox" do |vb|
       vb.name = "range-linux-nexora"
       vb.memory = 2048
@@ -31,7 +31,7 @@ Vagrant.configure("2") do |config|
     win.vm.communicator = "winrm"
     win.vm.network "private_network", ip: "10.10.10.20"
     # Puente al AP (clase). Comentado para prueba local host-only. Reactivar el dia de la clase.
-    win.vm.network "public_network", bridge: "wlp1s0"
+    win.vm.network "public_network"
     win.vm.provider "virtualbox" do |vb|
       vb.name = "range-windows-nexora"
       vb.memory = 4096
