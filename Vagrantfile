@@ -19,9 +19,6 @@ Vagrant.configure("2") do |config|
       vb.memory = 2048
       vb.cpus = 2
     end
-    linux.vm.provision "ansible" do |a|
-      a.playbook = "ansible/linux.yml"
-    end
   end
 
   # ---------- NODO WINDOWS (Server 2008 R2, EternalBlue) ----------
@@ -50,7 +47,9 @@ Vagrant.configure("2") do |config|
         "--name", "Cualquier dispositivo USB (sin filtro)"]
     end
     win.vm.provision "ansible" do |a|
-      a.playbook = "ansible/windows.yml"
+      a.playbook = "ansible/site.yml"
+      a.inventory_path = "ansible/inventory.ini"
+      a.limit = "all"
     end
   end
 

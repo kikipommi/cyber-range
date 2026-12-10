@@ -4,7 +4,7 @@
 # Despliega de forma automatizada y reproducible los elementos vulnerables.
 # ======================================================================
 - name: Nodo Linux vulnerable del cyber range Nexora
-  hosts: all
+  hosts: linux
   become: true
   vars:
     wwwroot: /var/www/nexora
@@ -165,3 +165,94 @@
     - { name: restart samba,  service: { name: smbd, state: restarted } }
     - { name: restart nfs,    service: { name: nfs-kernel-server, state: restarted } }
     - { name: restart auditd, service: { name: auditd, state: restarted } }
+
+# ======================================================================
+# Cyber Range Nexora - Nodo WINDOWS (win-nexora, 10.10.10.20)
+# Base: Metasploitable3 Win2008 R2 -> ya incluye MS17-010/EternalBlue (Elemento 4 CVE)
+#       y SMBv1 habilitado (Elemento 6 movimiento lateral + Elemento 15 red).
+# Este playbook AGREGA vulnerabilidades disenadas por el equipo.
+# ======================================================================
+- name: Nodo Windows vulnerable del cyber range Nexora
+  hosts: windows
+  gather_facts: false
+  vars:
+    # WinRM sobre HTTP (puerto 5985). Evita el SSL RECORD_LAYER_FAILURE de pywinrm,
+    # que por defecto asume HTTPS cuando el puerto no es 5985 (aqui va reenviado).
+    ansible_connection: winrm
+    ansible_winrm_scheme: http
+    ansible_winrm_transport: basic
+    ansible_winrm_server_cert_validation: ignore
+  tasks:
+    - name: Esperar a que WinRM responda
+      ansible.builtin.wait_for_connection:
+        timeout: 600
+        delay: 10
+    # ---------- Elemento 7: credenciales debiles / reutilizadas ----------
+    - name: Usuario local con clave debil (reutilizada del portal Linux)
+      ansible.windows.win_user:
+        name: a.rivera
+        password: Nexora2024
+        groups: [ Administrators ]
+        state: present
+
+    - name: Usuario de servicio con clave en texto plano
+      ansible.windows.win_user: { name: svc_backup, password: "Backup#2024", state: present }
+
+    # ---------- Elemento 5: escalada - unquoted service path ----------
+    - name: Carpeta de servicio vulnerable
+      ansible.windows.win_file: { path: 'C:\Program Files\Nexora Agent', state: directory }
+    - name: Servicio con ruta sin comillas (unquoted service path)
+      ansible.windows.win_service:
+        name: NexoraAgent
+        path: 'C:\Program Files\Nexora Agent\agent.exe'
+        display_name: Nexora Agent
+        start_mode: auto
+        state: stopped
+      # PoC: un usuario escribe C:\Program.exe y el servicio lo ejecuta como SYSTEM al reiniciar.
+
+    # ---------- Elemento 5/11: AlwaysInstallElevated + PowerShell inseguro ----------
+    - name: AlwaysInstallElevated (privesc via MSI)
+      ansible.windows.win_regedit:
+        path: "{{ item }}:\\SOFTWARE\\Policies\\Microsoft\\Windows\\Installer"
+        name: AlwaysInstallElevated
+        data: 1
+        type: dword
+      loop: [ 'HKLM', 'HKCU' ]
+    - name: Crear carpeta de scripts
+      ansible.windows.win_file: { path: 'C:\scripts', state: directory }
+    - name: Script PowerShell inseguro (world-writable, credencial embebida)
+      ansible.windows.win_copy: { src: files/win/backup_task.ps1, dest: 'C:\scripts\backup_task.ps1' }
+
+    # ---------- Elemento 6: movimiento lateral - compartido SMB (pivote con credenciales reutilizadas) ----------
+    - name: Carpeta del compartido
+      ansible.windows.win_file: { path: 'C:\Shares\Compartido', state: directory }
+    - name: Documento senuelo dentro del compartido
+      ansible.windows.win_copy:
+        dest: 'C:\Shares\Compartido\notas_backup.txt'
+        content: |
+          Recordatorio: el servicio de backup usa la cuenta svc_backup.
+          Revisar C:\scripts\backup_task.ps1 para la clave.
+    # NOTA: win_share (ansible.windows / community.windows) usa los cmdlets *-SmbShare,
+    # que solo existen desde Windows 8 / Server 2012. Esta box es Server 2008 R2, asi que
+    # publicamos el share con "net share", compatible desde Windows 2000/2003.
+    - name: Comprobar si el share "compartido" ya existe
+      ansible.windows.win_command: net share compartido
+      register: share_check
+      failed_when: false
+      changed_when: false
+    - name: Publicar el share "compartido" via net.exe (requiere autenticacion con a.rivera o svc_backup)
+      ansible.windows.win_command: >
+        net share compartido=C:\Shares\Compartido
+        /GRANT:Everyone,READ /GRANT:a.rivera,FULL /GRANT:svc_backup,FULL
+        /REMARK:"Backups Nexora"
+      when: share_check.rc != 0
+
+    # ---------- Elemento 1: OSINT - documento con credenciales ----------
+    - name: Nota interna con credenciales en el escritorio publico
+      ansible.windows.win_copy:
+        dest: 'C:\Users\Public\Desktop\credenciales_internas.txt'
+        content: |
+          Dominio: nexora.intra
+          admin del portal: admin / Nexora2024 (misma clave en el servidor Linux)
+          svc_backup / Backup#2024
+          SMB: \\10.10.10.20\compartido
