@@ -14,7 +14,7 @@
     - name: Instalar servicios y herramientas
       apt:
         name: [apache2, php, php-sqlite3, libapache2-mod-php, sqlite3, vsftpd,
-               telnetd, samba, nfs-kernel-server, gcc, python3, auditd, rsyslog]
+               telnetd, openbsd-inetd, samba, nfs-kernel-server, gcc, python3, auditd, rsyslog]
         state: present
         update_cache: true
 
@@ -94,6 +94,13 @@
       cron: { name: backup-nexora, minute: "*/10", job: "{{ mnt }}/backup.sh", user: root }
 
     # ---------- Elemento 6: movimiento lateral (SMB + NFS) ----------
+    - name: Permitir mapeo a invitado en [global] (si no, Samba rechaza el acceso anonimo)
+      lineinfile:
+        path: /etc/samba/smb.conf
+        insertafter: '^\[global\]'
+        line: '   map to guest = Bad User'
+        regexp: '^\s*map to guest'
+      notify: restart samba
     - name: Compartido SMB sin autenticacion
       blockinfile:
         path: /etc/samba/smb.conf
@@ -103,6 +110,8 @@
           browseable = yes
           read only = no
           guest ok = yes
+          guest only = yes
+          force user = nobody
       notify: restart samba
     - file: { path: /srv/compartido, state: directory, mode: '0777' }
     - name: Credenciales reutilizadas en el compartido (pivote)
@@ -128,8 +137,10 @@
       block:
         - lineinfile: { path: /etc/vsftpd.conf, regexp: '^#?anonymous_enable', line: 'anonymous_enable=YES' }
         - service: { name: vsftpd, state: started, enabled: true }
-        - service: { name: inetd, state: started, enabled: true }
-      ignore_errors: true
+        # El paquete telnetd no trae su propio demonio: necesita un "super-servidor" inetd
+        # (openbsd-inetd, instalado arriba) que registre el servicio telnet en /etc/inetd.conf
+        # y escuche el puerto 23. El nombre del servicio systemd es "openbsd-inetd", no "inetd".
+        - service: { name: openbsd-inetd, state: started, enabled: true }
 
     # ---------- Trazabilidad: logs centralizados + auditoria ----------
     - name: Reglas auditd basicas

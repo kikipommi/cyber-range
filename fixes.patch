@@ -1,0 +1,118 @@
+diff --git a/Vagrantfile b/Vagrantfile
+index 0de373b..6ba8d6a 100644
+--- a/Vagrantfile
++++ b/Vagrantfile
+@@ -11,8 +11,9 @@ Vagrant.configure("2") do |config|
+     linux.vm.box = "bento/ubuntu-20.04"
+     linux.vm.hostname = "srv-nexora"
+     linux.vm.network "private_network", ip: "10.10.10.10"
+-    # Puente al AP (clase). Comentado para prueba local host-only. Reactivar el dia de la clase.
+-    linux.vm.network "public_network"
++    # Puente al AP (clase). Comentado para prueba local host-only. Descomentar el dia de la clase
++    # y ajustar "wlp1s0" a tu interfaz real hacia el AP (ip addr / ip route para identificarla).
++    # linux.vm.network "public_network", bridge: "wlp1s0"
+     linux.vm.provider "virtualbox" do |vb|
+       vb.name = "range-linux-nexora"
+       vb.memory = 2048
+@@ -30,8 +31,9 @@ Vagrant.configure("2") do |config|
+     win.vm.hostname = "win-nexora"
+     win.vm.communicator = "winrm"
+     win.vm.network "private_network", ip: "10.10.10.20"
+-    # Puente al AP (clase). Comentado para prueba local host-only. Reactivar el dia de la clase.
+-    win.vm.network "public_network"
++    # Puente al AP (clase). Comentado para prueba local host-only. Descomentar el dia de la clase
++    # y ajustar "wlp1s0" a tu interfaz real hacia el AP (ip addr / ip route para identificarla).
++    # win.vm.network "public_network", bridge: "wlp1s0"
+     win.vm.provider "virtualbox" do |vb|
+       vb.name = "range-windows-nexora"
+       vb.memory = 4096
+diff --git a/ansible/files/privesc/vuln.c b/ansible/files/privesc/vuln.c
+index 4dd1a03..e887ba2 100644
+--- a/ansible/files/privesc/vuln.c
++++ b/ansible/files/privesc/vuln.c
+@@ -2,6 +2,8 @@
+    sin proteccion de pila:  gcc -fno-stack-protector -z execstack -no-pie -o vuln vuln.c */
+ #include <stdio.h>
+ #include <string.h>
++#include <unistd.h>
++#include <stdlib.h>
+ void secret(){ setuid(0); setgid(0); system("/bin/bash -p"); }
+ void vuln(char *in){ char buf[64]; strcpy(buf, in); }
+ int main(int argc, char **argv){
+diff --git a/ansible/linux.yml b/ansible/linux.yml
+index 052cf35..731aebc 100644
+--- a/ansible/linux.yml
++++ b/ansible/linux.yml
+@@ -14,7 +14,7 @@
+     - name: Instalar servicios y herramientas
+       apt:
+         name: [apache2, php, php-sqlite3, libapache2-mod-php, sqlite3, vsftpd,
+-               telnetd, samba, nfs-kernel-server, gcc, python3, auditd, rsyslog]
++               telnetd, openbsd-inetd, samba, nfs-kernel-server, gcc, python3, auditd, rsyslog]
+         state: present
+         update_cache: true
+ 
+@@ -94,6 +94,13 @@
+       cron: { name: backup-nexora, minute: "*/10", job: "{{ mnt }}/backup.sh", user: root }
+ 
+     # ---------- Elemento 6: movimiento lateral (SMB + NFS) ----------
++    - name: Permitir mapeo a invitado en [global] (si no, Samba rechaza el acceso anonimo)
++      lineinfile:
++        path: /etc/samba/smb.conf
++        insertafter: '^\[global\]'
++        line: '   map to guest = Bad User'
++        regexp: '^\s*map to guest'
++      notify: restart samba
+     - name: Compartido SMB sin autenticacion
+       blockinfile:
+         path: /etc/samba/smb.conf
+@@ -103,6 +110,8 @@
+           browseable = yes
+           read only = no
+           guest ok = yes
++          guest only = yes
++          force user = nobody
+       notify: restart samba
+     - file: { path: /srv/compartido, state: directory, mode: '0777' }
+     - name: Credenciales reutilizadas en el compartido (pivote)
+@@ -128,8 +137,10 @@
+       block:
+         - lineinfile: { path: /etc/vsftpd.conf, regexp: '^#?anonymous_enable', line: 'anonymous_enable=YES' }
+         - service: { name: vsftpd, state: started, enabled: true }
+-        - service: { name: inetd, state: started, enabled: true }
+-      ignore_errors: true
++        # El paquete telnetd no trae su propio demonio: necesita un "super-servidor" inetd
++        # (openbsd-inetd, instalado arriba) que registre el servicio telnet en /etc/inetd.conf
++        # y escuche el puerto 23. El nombre del servicio systemd es "openbsd-inetd", no "inetd".
++        - service: { name: openbsd-inetd, state: started, enabled: true }
+ 
+     # ---------- Trazabilidad: logs centralizados + auditoria ----------
+     - name: Reglas auditd basicas
+diff --git a/ansible/windows.yml b/ansible/windows.yml
+index 7c795d3..90722f2 100644
+--- a/ansible/windows.yml
++++ b/ansible/windows.yml
+@@ -52,6 +52,23 @@
+     - name: Script PowerShell inseguro (world-writable, credencial embebida)
+       ansible.windows.win_copy: { src: files/win/backup_task.ps1, dest: 'C:\scripts\backup_task.ps1' }
+ 
++    # ---------- Elemento 6: movimiento lateral - compartido SMB (pivote con credenciales reutilizadas) ----------
++    - name: Carpeta del compartido
++      ansible.windows.win_file: { path: 'C:\Shares\Compartido', state: directory }
++    - name: Documento senuelo dentro del compartido
++      ansible.windows.win_copy:
++        dest: 'C:\Shares\Compartido\notas_backup.txt'
++        content: |
++          Recordatorio: el servicio de backup usa la cuenta svc_backup.
++          Revisar C:\scripts\backup_task.ps1 para la clave.
++    - name: Publicar el share "compartido" (requiere autenticacion con a.rivera o svc_backup)
++      community.windows.win_share:
++        name: compartido
++        path: 'C:\Shares\Compartido'
++        full: [ Administrators, a.rivera, svc_backup ]
++        read: [ Everyone ]
++        state: present
++
+     # ---------- Elemento 1: OSINT - documento con credenciales ----------
+     - name: Nota interna con credenciales en el escritorio publico
+       ansible.windows.win_copy:
